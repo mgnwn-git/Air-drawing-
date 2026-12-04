@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Air Touch 2.0</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 20px 12px;
+      background: #10131c;
+      color: white;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+
+    h1 {
+      margin-bottom: 5px;
+    }
+
+    p {
+      color: #aeb4c8;
+    }
+
+    .camera-box {
+      width: 100%;
+      max-width: 650px;
+      margin: 22px auto;
+      overflow: hidden;
+      border: 2px solid #555b70;
+      border-radius: 16px;
+      background: #202638;
+    }
+
+    .camera-stage {
+      position: relative;
+      width: 100%;
+      transform: scaleX(-1);
+    }
+
+    video {
+      display: block;
+      width: 100%;
+    }
+
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    button {
+      padding: 13px 20px;
+      margin: 5px;
+      border: none;
+      border-radius: 10px;
+      color: white;
+      font-size: 15px;
+    }
+
+    #startButton {
+      background: #8267ff;
+    }
+
+    #clearButton {
+      background: #343b50;
+    }
+
+    #status {
+      margin-top: 18px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+
+<body>
+
+  <h1>Air Touch</h1>
+  <p>Dual Hand Tracking & Air Drawing</p>
+
+  <div class="camera-box">
+    <div class="camera-stage">
+      <video id="camera" autoplay playsinline muted></video>
+      <canvas id="output"></canvas>
+    </div>
+  </div>
+
+  <button id="startButton">Start Tracking</button>
+  <button id="clearButton">Clear Drawing</button>
+
+  <p id="status">Waiting...</p>
+
+  <script type="module">
+
+    import {
+      FilesetResolver,
+      HandLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+
+    const video = document.getElementById("camera");
+    const canvas = document.getElementById("output");
+    const ctx = canvas.getContext("2d");
+
+    const startButton = document.getElementById("startButton");
+    const clearButton = document.getElementById("clearButton");
+    const status = document.getElementById("status");
+
+    let handLandmarker = null;
+    let animationId = null;
+
+    // Drawing data for each detected hand
+    const drawings = [[], []];
+
+    // Different colors for each hand
+    const colors = ["#8b72ff", "#00e5c3"];
+
+    // 1. Initialize AI model
+    async function startTracking() {
+
+      try {
+
+        startButton.disabled = true;
+        status.textContent = "Loading AI model...";
+
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
+        );
+
+        handLandmarker = await HandLandmarker.createFromOptions(
+          vision,
+          {
+            baseOptions: {
+              modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+            },
+
+            runningMode: "VIDEO",
+            numHands: 2
+          }
+        );
+
+        // 2. Open front camera
+        status.textContent = "Opening camera...";
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user"
+          },
+          audio: false
+        });
+
+        video.srcObject = stream;
+
+        await video.play();
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        status.textContent = "Show your hands!";
+
+        detectHands();
+
+      } catch (error) {
+
+        console.error(error);
+        status.textContent = "Error: " + error.message;
+
+        startButton.disabled = false;
+
+      }
+    }
+
+    // 3. Calculate pinch distance
+    function isPinching(landmarks) {
+
+      const thumb = landmarks[4];
+      const index = landmarks[8];
+
+      const wrist = landmarks[0];
+      const middleBase = landmarks[9];
+
+      const dx = (thumb.x - index.x) * canvas.width;
+      const dy = (thumb.y - index.y) * canvas.height;
+
+      const pinchDistance = Math.hypot(dx, dy);
+
+      const palmX = (wrist.x - middleBase.x) * canvas.width;
+      const palmY = (wrist.y - middleBase.y) * canvas.height;
+
+      const palmSize = Math.hypot(palmX, palmY);
+
+      if (palmSize === 0) return false;
+
+      return pinchDistance / palmSize < 0.35;
+    }
+
+    // 4. Draw landmark dots
+    function drawDots(landmarks, color) {
+
+      landmarks.forEach(point => {
+
+        const x = point.x * canvas.width;
+        const y = point.y * canvas.height;
+
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, Math.PI * 2);
+
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+
+      });
+
+    }
+
+    // 5. Draw saved strokes
+    function renderDrawings() {
+
+      drawings.forEach((points, handIndex) => {
+
+        if (points.length < 2) return;
+
+        ctx.beginPath();
+
+        ctx.strokeStyle = colors[handIndex];
+        ctx.lineWidth = 5;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        ctx.shadowColor = colors[handIndex];
+        ctx.shadowBlur = 10;
+
+        ctx.moveTo(points[0].x, points[0].y);
+
+        for (let i = 1; i < points.length; i++) {
+
+          ctx.lineTo(points[i].x, points[i].y);
+
+        }
+
+        ctx.stroke();
+
+        ctx.shadowBlur = 0;
+
+      });
+
+    }
+
+    // 6. Detect both hands continuously
+    function detectHands() {
+
+      if (video.readyState >= 2) {
+
+        const results = handLandmarker.detectForVideo(
+          video,
+          performance.now()
+        );
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const hands = results.landmarks;
+
+        hands.forEach((landmarks, handIndex) => {
+
+          const color = colors[handIndex];
+
+          // Draw all hand landmarks
+          drawDots(landmarks, color);
+
+          // Index fingertip position
+          const fingertip = landmarks[8];
+
+          const x = fingertip.x * canvas.width;
+          const y = fingertip.y * canvas.height;
+
+          // Check pinch gesture
+          if (isPinching(landmarks)) {
+
+            drawings[handIndex].push({ x, y });
+
+            // Limit memory usage
+            if (drawings[handIndex].length > 3000) {
+              drawings[handIndex].shift();
+            }
+
+          }
+
+        });
+
+        // Draw saved lines
+        renderDrawings();
+
+        if (hands.length === 0) {
+          status.textContent = "Show your hands!";
+        } else if (hands.length === 1) {
+          status.textContent = "1 hand detected";
+        } else {
+          status.textContent = "2 hands detected!";
+        }
+
+      }
+
+      animationId = requestAnimationFrame(detectHands);
+
+    }
+
+    // 7. Clear all drawings
+    clearButton.addEventListener("click", () => {
+
+      drawings.forEach(points => points.length = 0);
+
+    });
+
+    startButton.addEventListener("click", startTracking);
+
+  </script>
+
+</body>
+  </html>
